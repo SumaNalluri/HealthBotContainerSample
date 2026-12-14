@@ -145,6 +145,18 @@ function initBotConversation() {
                     });
                 }
 
+                else if (
+                    action.type === 'DIRECT_LINE/INCOMING_ACTIVITY' &&
+                    action.payload &&
+                    action.payload.activity &&
+                    action.payload.activity.type === "event" &&
+                    action.payload.activity.name === "IntakeXmlEvent" &&
+                    action.payload.activity.value &&
+                    action.payload.activity.value.xml
+                ) {
+                    showXmlDownload(action.payload.activity.value.xml, action.payload.activity.value.fileName);
+                }
+
                 return next(action);
             }
         }
@@ -165,4 +177,22 @@ function initBotConversation() {
 function startChat(user, webchatOptions) {
     const botContainer = document.getElementById('webchat');
     window.WebChat.renderWebChat(webchatOptions, botContainer);
+}
+
+// Shows a "Download XML" button when the bot sends the finished intake.
+function showXmlDownload(xml, fileName) {
+    const name = String(fileName || "intake.xml").replace(/[^A-Za-z0-9._-]/g, "_");
+    const url = URL.createObjectURL(new Blob([xml], { type: "application/xml" }));
+    let link = document.getElementById("xml-download");
+    if (!link) {
+        link = document.createElement("a");
+        link.id = "xml-download";
+        link.style.cssText = "position:fixed;top:12px;right:12px;z-index:1000;padding:10px 16px;background:#0063B1;color:#fff;border-radius:6px;font:14px sans-serif;text-decoration:none;box-shadow:0 2px 6px rgba(0,0,0,.2)";
+        document.body.appendChild(link);
+    } else if (link.href) {
+        URL.revokeObjectURL(link.href);
+    }
+    link.href = url;
+    link.download = name;
+    link.textContent = "Download XML";
 }
