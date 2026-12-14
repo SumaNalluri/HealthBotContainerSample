@@ -157,6 +157,25 @@ function initBotConversation() {
                     showXmlDownload(action.payload.activity.value.xml, action.payload.activity.value.fileName);
                 }
 
+                else if (
+                    action.type === 'DIRECT_LINE/INCOMING_ACTIVITY' &&
+                    action.payload &&
+                    action.payload.activity &&
+                    action.payload.activity.type === "message" &&
+                    typeof action.payload.activity.text === "string" &&
+                    action.payload.activity.text.indexOf("<Intake>") !== -1
+                ) {
+                    var t = action.payload.activity.text;
+                    var start = t.indexOf("<?xml");
+                    if (start === -1) { start = t.indexOf("<Intake>"); }
+                    var end = t.indexOf("</Intake>");
+                    if (start !== -1 && end !== -1) {
+                        var xmlText = t.substring(start, end + "</Intake>".length);
+                        var idMatch = xmlText.match(/<ConversationId>([^<]*)<\/ConversationId>/);
+                        showXmlDownload(xmlText, "intake-" + (idMatch ? idMatch[1] : "chat") + ".xml");
+                    }
+                }
+
                 return next(action);
             }
         }
