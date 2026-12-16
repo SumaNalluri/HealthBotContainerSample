@@ -179,3 +179,59 @@ app.post('/api/forward-intake', express.json({ limit: '1mb' }), async function(r
         reply(false, 502, { title: "The intake service could not be reached." });
     }
 });
+
+// Creates a TrominoCARE call from the TrominoCARE chat intake bot.
+// Logs in with the account in the App Service settings, then posts the call.
+// App Service settings:
+//   FORWARD_SECRET  - shared secret the bot sends in the X-Forward-Key header (required)
+//   TCARE_BASE_URL  - default https://trominocaredev.trominosoft.com
+//   TCARE_EMAIL     - TrominoCARE login email (required)
+//   TCARE_PASSWORD  - TrominoCARE login password (required)
+const TCARE_BASE_URL = (process.env.TCARE_BASE_URL || "https://trominocaredev.trominosoft.com").replace(/\/+$/, "");
+
+app.post('/api/tcare-createcall', express.json({ limit: '1mb' }), async function(req, res) {
+    const reply = (ok, status, body) => res.status(200).json({ ok: ok, status: status, body: body });
+    if (!process.env.FORWARD_SECRET || !sameSecret(req.get('X-Forward-Key'), process.env.FORWARD_SECRET)) {
+        res.status(401).json({ error: "unauthorized" });
+        return;
+    }
+    const call = req.body && req.body.call;
+    if (!call || typeof call !== "object") {
+        reply(false, 400, { title: "Missing call." });
+        return;
+    }
+    if (!process.env.TCARE_EMAIL || !process.env.TCARE_PASSWORD) {
+        reply(false, 500, { title: "TrominoCARE login is not set up on the web app." });
+        return;
+    }
+    try {
+        const loginRes = await globalThis.fetch(TCARE_BASE_URL + "/account/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ email: process.env.TCARE_EMAIL, password: process.env.TCARE_PASSWORD }),
+            signal: AbortSignal.timeout(30000)
+        });
+        const loginText = await loginRes.text();
+        let login = {};
+        try { login = JSON.parse(loginText); } catch (e) { login = {}; }
+        const token = login.access_token || login.accessToken || login.token;
+        if (!loginRes.ok || !token) {
+            console.error("tcare login failed:", loginRes.status);
+            reply(false, loginRes.status || 401, { title: "TrominoCARE login failed." });
+            return;
+        }
+        const callRes = await globalThis.fetch(TCARE_BASE_URL + "/fieldagent/createcall", {
+            method: "POST",
+            headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(call),
+            signal: AbortSignal.timeout(30000)
+        });
+        const text = await callRes.text();
+        let body;
+        try { body = JSON.parse(text); } catch (e) { body = { title: text.slice(0, 1000) }; }
+        reply(callRes.ok, callRes.status, body);
+    } catch (err) {
+        console.error("tcare-createcall failed:", err && err.message);
+        reply(false, 502, { title: "TrominoCARE could not be reached." });
+    }
+});
