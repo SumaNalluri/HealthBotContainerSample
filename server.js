@@ -189,6 +189,23 @@ app.post('/api/forward-intake', express.json({ limit: '1mb' }), async function(r
 //   TCARE_PASSWORD  - TrominoCARE login password (required)
 const TCARE_BASE_URL = (process.env.TCARE_BASE_URL || "https://trominocaredev.trominosoft.com").replace(/\/+$/, "");
 
+async function tcareLogin() {
+    const loginRes = await globalThis.fetch(TCARE_BASE_URL + "/account/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ email: process.env.TCARE_EMAIL, password: process.env.TCARE_PASSWORD }),
+        signal: AbortSignal.timeout(30000)
+    });
+    let login = {};
+    try { login = JSON.parse(await loginRes.text()); } catch (e) { login = {}; }
+    const token = login.access_token || login.accessToken || login.token;
+    if (!loginRes.ok || !token) {
+        console.error("tcare login failed:", loginRes.status);
+        return null;
+    }
+    return token;
+}
+
 app.post('/api/tcare-createcall', express.json({ limit: '1mb' }), async function(req, res) {
     const reply = (ok, status, body) => res.status(200).json({ ok: ok, status: status, body: body });
     if (!process.env.FORWARD_SECRET || !sameSecret(req.get('X-Forward-Key'), process.env.FORWARD_SECRET)) {
@@ -205,19 +222,9 @@ app.post('/api/tcare-createcall', express.json({ limit: '1mb' }), async function
         return;
     }
     try {
-        const loginRes = await globalThis.fetch(TCARE_BASE_URL + "/account/login", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Accept": "application/json" },
-            body: JSON.stringify({ email: process.env.TCARE_EMAIL, password: process.env.TCARE_PASSWORD }),
-            signal: AbortSignal.timeout(30000)
-        });
-        const loginText = await loginRes.text();
-        let login = {};
-        try { login = JSON.parse(loginText); } catch (e) { login = {}; }
-        const token = login.access_token || login.accessToken || login.token;
-        if (!loginRes.ok || !token) {
-            console.error("tcare login failed:", loginRes.status);
-            reply(false, loginRes.status || 401, { title: "TrominoCARE login failed." });
+        const token = await tcareLogin();
+        if (!token) {
+            reply(false, 401, { title: "TrominoCARE login failed." });
             return;
         }
         const callRes = await globalThis.fetch(TCARE_BASE_URL + "/fieldagent/createcall", {
@@ -232,6 +239,53 @@ app.post('/api/tcare-createcall', express.json({ limit: '1mb' }), async function
         reply(callRes.ok, callRes.status, body);
     } catch (err) {
         console.error("tcare-createcall failed:", err && err.message);
+        reply(false, 502, { title: "TrominoCARE could not be reached." });
+    }
+});
+
+// Finds TrominoCARE client products that match what the user typed (name, trade name, generic name or NDC).
+// Extra App Service setting: TCARE_CLIENT_ID (default 3)
+app.post('/api/tcare-products', express.json({ limit: '100kb' }), async function(req, res) {
+    const reply = (ok, status, body) => res.status(200).json({ ok: ok, status: status, body: body });
+    if (!process.env.FORWARD_SECRET || !sameSecret(req.get('X-Forward-Key'), process.env.FORWARD_SECRET)) {
+        res.status(401).json({ error: "unauthorized" });
+        return;
+    }
+    const query = String((req.body && req.body.query) || "").trim().toLowerCase().slice(0, 200);
+    if (!process.env.TCARE_EMAIL || !process.env.TCARE_PASSWORD) {
+        reply(false, 500, { title: "TrominoCARE login is not set up on the web app." });
+        return;
+    }
+    try {
+        const token = await tcareLogin();
+        if (!token) {
+            reply(false, 401, { title: "TrominoCARE login failed." });
+            return;
+        }
+        const lookRes = await globalThis.fetch(TCARE_BASE_URL + "/call/lookupClientProducts", {
+            method: "POST",
+            headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ clientId: Number(process.env.TCARE_CLIENT_ID || 3), productName: "", genericName: "", tradeName: "", ndc: "", formulationId: "", strength: "", strengthUnit: "" }),
+            signal: AbortSignal.timeout(30000)
+        });
+        let data = {};
+        try { data = JSON.parse(await lookRes.text()); } catch (e) { data = {}; }
+        const all = Array.isArray(data.products) ? data.products : [];
+        const words = query.replace(/[^a-z0-9-]+/g, " ").split(" ").filter(w => w.length >= 2);
+        const qDigits = query.replace(/\D/g, "");
+        const hit = p => {
+            const names = [p.productName, p.tradeName, p.genericName].map(v => String(v || "").toLowerCase()).filter(Boolean);
+            if (names.some(n => query.includes(n) || n.includes(query) || words.includes(n))) { return true; }
+            const ndcs = String(p.ndc || "").split(",").map(v => v.replace(/\D/g, "")).filter(Boolean);
+            return qDigits.length >= 8 && ndcs.some(n => n === qDigits || n.includes(qDigits));
+        };
+        const products = (query ? all.filter(hit) : all).slice(0, 8).map(p => ({
+            clientProductLicenseId: p.clientProductLicenseId, productName: p.productName, tradeName: p.tradeName, genericName: p.genericName,
+            ndc: p.ndc, formulation: p.formulation, strength: p.strength, strengthUnit: p.strengthUnit
+        }));
+        reply(lookRes.ok, lookRes.status, { products: products, total: all.length });
+    } catch (err) {
+        console.error("tcare-products failed:", err && err.message);
         reply(false, 502, { title: "TrominoCARE could not be reached." });
     }
 });
